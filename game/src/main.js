@@ -4,7 +4,7 @@
 
 import { STAGE } from './config.js';
 import { createMatch, stepMatch } from './world.js';
-import { drawScene, FULLTIME_BUTTON } from './render.js';
+import { drawScene } from './render.js';
 import { createInput } from './input.js';
 import { createAudio } from './audio.js';
 import { stageShot } from './shots.js';
@@ -45,17 +45,18 @@ function frame(now) {
   const elapsed = Math.min(0.25, (now - lastTime) / 1000);
   lastTime = now;
   const snap = input.snapshot();
-  if (snap.pausePressed && state.phase !== 'fulltime') paused = !paused;
+  const pausable = ['play', 'setpiece', 'goal', 'replay', 'shootout'].includes(state.phase);
+  if (snap.pausePressed && pausable) paused = !paused;
   if (snap.startPressed || snap.click) audio.unlock();
-  if (state.phase === 'fulltime' && snap.click) {
-    const b = FULLTIME_BUTTON;
-    const c = snap.click;
-    if (c.x >= b.x && c.x <= b.x + b.w && c.y >= b.y && c.y <= b.y + b.h) {
-      snap.restartPressed = true;
-    }
-  }
   aimFallback(snap);
-  if (!paused) {
+  // The help overlay freezes play; one step still runs on H/Q so the
+  // simulation can close help or return to the menu.
+  const frozen = paused || (state.showHelp && state.phase !== 'title');
+  if (frozen && (snap.helpPressed || snap.backPressed)) {
+    stepMatch(state, snap, STEP);
+    for (const ev of state.events) audio.playEvent(ev);
+    if (state.phase === 'title') paused = false;
+  } else if (!frozen) {
     accumulator += elapsed;
     let steps = 0;
     while (accumulator >= STEP && steps < 5) {
@@ -69,6 +70,11 @@ function frame(now) {
               startPressed: false,
               restartPressed: false,
               pausePressed: false,
+              navX: 0,
+              navY: 0,
+              confirmPressed: false,
+              helpPressed: false,
+              backPressed: false,
               click: null,
             };
       stepMatch(state, stepInput, STEP);

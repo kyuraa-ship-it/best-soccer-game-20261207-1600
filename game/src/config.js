@@ -103,3 +103,167 @@ export function goalLineX(team) {
 export function attackGoalX(team) {
   return team === 0 ? PITCH.right : PITCH.left;
 }
+
+// ---------------------------------------------------------------------------
+// Revision package (round 3): modes, difficulty, kits, tournament, shootout.
+// ---------------------------------------------------------------------------
+
+export const MODES = [
+  { id: 'quick', name: 'QUICK MATCH' },
+  { id: 'tournament', name: 'TOURNAMENT' },
+  { id: 'shootout', name: 'PENALTY SHOOTOUT' },
+];
+
+// Difficulty scales ONLY the computer team (team 1): movement and press
+// speed, carrier reaction time and shot error/range, keeper speed and save
+// rate, steal probability and tackle-lunge aggression. NORMAL reproduces
+// the counting entry's numbers exactly; EASY/HARD move every parameter the
+// same direction so simulated difficulty is monotone.
+export const DIFFICULTY = [
+  {
+    name: 'EASY',
+    aiSpeedMul: 0.8,
+    react: 0.36, // seconds between carrier decisions
+    shotRange: 290,
+    shotErr: 54, // aim error in pixels
+    keeperSpeed: 212,
+    keeperSaveMul: 0.78,
+    stealMul: 0.5,
+    lungeAggro: 0.12, // lunge attempts per second while pressing
+    shootoutGuess: 0.28, // keeper reads the player's zone
+    shootoutErr: 50, // AI shootout aim error
+  },
+  {
+    name: 'NORMAL',
+    aiSpeedMul: 1.0,
+    react: 0.18,
+    shotRange: 360,
+    shotErr: 22,
+    keeperSpeed: 268,
+    keeperSaveMul: 1.0,
+    stealMul: 1.0,
+    lungeAggro: 0.35,
+    shootoutGuess: 0.5,
+    shootoutErr: 34,
+  },
+  {
+    name: 'HARD',
+    aiSpeedMul: 1.1,
+    react: 0.1,
+    shotRange: 420,
+    shotErr: 9,
+    keeperSpeed: 308,
+    keeperSaveMul: 1.14,
+    stealMul: 1.4,
+    lungeAggro: 0.8,
+    shootoutGuess: 0.72,
+    shootoutErr: 20,
+  },
+];
+
+// The player's team choice: name plus kit colours (team 0 always attacks
+// right; only the identity changes).
+export const KITS = [
+  {
+    name: 'TIGERS',
+    short: 'TIG',
+    color: '#f97316',
+    dark: '#c2410c',
+    light: '#fdba74',
+    keeperColor: '#facc15',
+  },
+  {
+    name: 'CRIMSON KINGS',
+    short: 'CRI',
+    color: '#dc2626',
+    dark: '#991b1b',
+    light: '#fca5a5',
+    keeperColor: '#f8fafc',
+  },
+  {
+    name: 'EMERALD VIPERS',
+    short: 'EME',
+    color: '#059669',
+    dark: '#065f46',
+    light: '#6ee7b7',
+    keeperColor: '#fde68a',
+  },
+];
+
+// Tournament ladder: three rounds, the Dragons wait in the final.
+export const OPPONENTS = [
+  {
+    roundName: 'QUARTER-FINAL',
+    name: 'WOLVES',
+    short: 'WOL',
+    color: '#64748b',
+    dark: '#334155',
+    light: '#cbd5e1',
+    keeperColor: '#38bdf8',
+  },
+  {
+    roundName: 'SEMI-FINAL',
+    name: 'EAGLES',
+    short: 'EAG',
+    color: '#7c3aed',
+    dark: '#5b21b6',
+    light: '#c4b5fd',
+    keeperColor: '#f472b6',
+  },
+  {
+    roundName: 'FINAL',
+    name: 'DRAGONS',
+    short: 'DRG',
+    color: '#2563eb',
+    dark: '#1d4ed8',
+    light: '#93c5fd',
+    keeperColor: '#a855f7',
+  },
+];
+
+export const TOURNAMENT_MATCH_SECONDS = 75;
+export const REPLAY_SECONDS = 3.2;
+export const FOUL_FREEKICK_SECONDS = 1.0;
+
+// Penalty shootout geometry: three zones across the goal mouth.
+export const SHOOTOUT = {
+  kicks: 5,
+  tiebreakKicks: 3,
+  spotX: PITCH.right - 108,
+  aimSeconds: 6, // idle shooters kick automatically so play never stalls
+  aiAimSeconds: 1.1,
+  flySeconds: 0.42,
+  resultSeconds: 1.1,
+  saveReach: 10, // keeper covers this far toward the ball from zone centre
+  saveWindow: 8, // within this of the keeper's reach the shot is saved
+};
+
+export function shootoutZoneCenter(zone) {
+  if (zone === 0) return GOAL.mouthTop + 30;
+  if (zone === 2) return GOAL.mouthBottom - 30;
+  return PITCH_CY;
+}
+
+export function shootoutZoneOf(y) {
+  if (y < PITCH_CY - 30) return 0;
+  if (y > PITCH_CY + 30) return 2;
+  return 1;
+}
+
+// Menu and button geometry shared by the renderer (drawing) and the
+// simulation (click hit-testing), so what is drawn is what is clickable.
+export const MENU_ROWS = [
+  { id: 'mode', label: 'MODE', x: 360, y: 292, w: 560, h: 52 },
+  { id: 'difficulty', label: 'DIFFICULTY', x: 360, y: 356, w: 560, h: 52 },
+  { id: 'kit', label: 'YOUR TEAM', x: 360, y: 420, w: 560, h: 52 },
+  { id: 'help', label: 'HOW TO PLAY', x: 360, y: 484, w: 560, h: 52 },
+  { id: 'start', label: 'START', x: 460, y: 552, w: 360, h: 60 },
+];
+
+export const FULLTIME_BUTTONS = {
+  primary: { x: 430, y: 560, w: 200, h: 50 },
+  menu: { x: 650, y: 560, w: 200, h: 50 },
+};
+
+export const BRACKET_BUTTON = { x: 490, y: 600, w: 300, h: 54 };
+export const SHOOTOUT_END_BUTTON = { x: 490, y: 520, w: 300, h: 54 };

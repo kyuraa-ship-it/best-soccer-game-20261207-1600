@@ -27,6 +27,20 @@ import {
   formationHome,
   goalLineX,
   attackGoalX,
+  MODES,
+  DIFFICULTY,
+  KITS,
+  OPPONENTS,
+  TOURNAMENT_MATCH_SECONDS,
+  REPLAY_SECONDS,
+  FOUL_FREEKICK_SECONDS,
+  SHOOTOUT,
+  shootoutZoneCenter,
+  shootoutZoneOf,
+  MENU_ROWS,
+  FULLTIME_BUTTONS,
+  BRACKET_BUTTON,
+  SHOOTOUT_END_BUTTON,
 } from './config.js';
 import {
   seedState,
@@ -38,7 +52,17 @@ import {
   angleDifference,
 } from './random.js';
 
-export const PHASES = ['title', 'play', 'goal', 'setpiece', 'fulltime'];
+export const PHASES = [
+  'title', // main menu
+  'play',
+  'goal',
+  'replay',
+  'setpiece',
+  'fulltime',
+  'bracket', // tournament intermission
+  'shootout',
+  'shootoutEnd',
+];
 
 export function createMatch(seed) {
   const state = {
@@ -62,6 +86,26 @@ export function createMatch(seed) {
     events: [],
     scorer: -1,
     kickoffTeam: 0,
+    // Revision package state.
+    settings: { mode: 'quick', difficulty: 1, kit: 0 },
+    menu: { row: 4 },
+    showHelp: false,
+    matchSeconds: MATCH_SECONDS,
+    stats: {
+      possession: [0, 0], // seconds with the ball
+      onTarget: [0, 0],
+      fouls: [0, 0],
+      corners: [0, 0],
+      passes: [0, 0],
+    },
+    foulCooldown: 0,
+    shotMark: null,
+    stepCount: 0,
+    replayBuf: [],
+    replay: null, // {frames, t} while the goal replay plays
+    replayView: null, // frame the renderer draws during 'replay'
+    tournament: null, // {round, results, champion, over}
+    shootout: null,
   };
   for (let team = 0; team < 2; team++) {
     for (let i = 0; i < FORMATION.length; i++) {
@@ -84,6 +128,7 @@ export function createMatch(seed) {
         celebrateT: 0,
         stumbleT: 0,
         decideT: 0,
+        yellow: 0,
       });
     }
   }
@@ -100,9 +145,451 @@ export function createMatch(seed) {
     passTarget: -1,
     flame: false,
     shieldT: 0, // brief protection after gaining possession
+    spin: 0, // accumulated roll for the renderer
   };
   resetKickoff(state, 0);
   return state;
+}
+
+// Team identity for display: the player's chosen kit, and in a tournament
+// the current opponent. Physics always uses TEAMS attack directions.
+export function teamInfo(state, team) {
+  if (team === 0) return { ...KITS[state.settings.kit], attackDir: 1 };
+  if (state.tournament) {
+    return { ...OPPONENTS[state.tournament.round], attackDir: -1 };
+  }
+  return TEAMS[1];
+}
+
+export function teamName(state, team) {
+  return teamInfo(state, team).name;
+}
+
+function diffOf(state) {
+  return DIFFICULTY[state.settings.difficulty];
+}
+
+function resetMatchFields(state) {
+  state.clock = 0;
+  state.score = [0, 0];
+  state.shots = [0, 0];
+  state.saves = [0, 0];
+  state.goldenGoal = false;
+  state.endAfterGoal = false;
+  state.stats = {
+    possession: [0, 0],
+    onTarget: [0, 0],
+    fouls: [0, 0],
+    corners: [0, 0],
+    passes: [0, 0],
+  };
+  state.foulCooldown = 0;
+  state.replayBuf = [];
+  state.replay = null;
+  state.replayView = null;
+  state.particles = [];
+  for (const p of state.players) p.yellow = 0;
+  resetKickoff(state, 0);
+}
+
+// Starts the mode chosen in the menu. Also the public entry the fuzz gate
+// and feature tests use, so menu and tests drive the same code path.
+export function startMode(state, settings) {
+  if (settings) {
+    state.settings = {
+      mode: settings.mode ?? state.settings.mode,
+      difficulty: settings.difficulty ?? state.settings.difficulty,
+      kit: settings.kit ?? state.settings.kit,
+    };
+  }
+  state.showHelp = false;
+  state.shootout = null;
+  resetMatchFields(state);
+  const mode = state.settings.mode;
+  if (mode === 'shootout') {
+    state.tournament = null;
+    state.matchSeconds = MATCH_SECONDS;
+    setupShootout(state, false);
+    state.phase = 'shootout';
+    state.phaseT = 0;
+    showBanner(state, 'PENALTY SHOOTOUT', 'Best of five · aim for the corners');
+    state.events.push('whistle_start');
+    return state;
+  }
+  if (mode === 'tournament') {
+    state.tournament = { round: 0, results: [], champion: false, over: false };
+    state.matchSeconds = TOURNAMENT_MATCH_SECONDS;
+    state.phase = 'play';
+    state.phaseT = 0;
+    showBanner(
+      state,
+      OPPONENTS[0].roundName,
+      `${teamName(state, 0)} vs ${OPPONENTS[0].name} · win to advance`,
+    );
+    state.events.push('whistle_start');
+    return state;
+  }
+  state.tournament = null;
+  state.matchSeconds = MATCH_SECONDS;
+  state.phase = 'play';
+  state.phaseT = 0;
+  showBanner(
+    state,
+    'KICK OFF',
+    `${teamName(state, 0)} vs ${teamName(state, 1)} · ${DIFFICULTY[state.settings.difficulty].name}`,
+  );
+  state.events.push('whistle_start');
+  return state;
+}
+
+function backToMenu(state) {
+  state.tournament = null;
+  state.shootout = null;
+  state.replay = null;
+  state.replayView = null;
+  resetMatchFields(state);
+  state.phase = 'title';
+  state.phaseT = 0;
+  state.menu.row = 4;
+  state.banner.t = 99;
+}
+
+// ---------------------------------------------------------------------------
+// Main menu (phase 'title')
+// ---------------------------------------------------------------------------
+
+function cycleMenuValue(state, rowId, delta) {
+  const s = state.settings;
+  if (rowId === 'mode') {
+    const idx = MODES.findIndex((m) => m.id === s.mode);
+    s.mode = MODES[(idx + delta + MODES.length) % MODES.length].id;
+  } else if (rowId === 'difficulty') {
+    s.difficulty = (s.difficulty + delta + DIFFICULTY.length) % DIFFICULTY.length;
+  } else if (rowId === 'kit') {
+    s.kit = (s.kit + delta + KITS.length) % KITS.length;
+  }
+}
+
+function stepMenu(state, input) {
+  if (state.showHelp) {
+    if (input.confirmPressed || input.startPressed || input.backPressed || input.helpPressed || input.click) {
+      state.showHelp = false;
+    }
+    return;
+  }
+  const rows = MENU_ROWS;
+  if (input.navY) {
+    state.menu.row = (state.menu.row + input.navY + rows.length) % rows.length;
+    state.events.push('control');
+  }
+  const row = rows[state.menu.row];
+  if (input.navX) {
+    cycleMenuValue(state, row.id, input.navX);
+    state.events.push('control');
+  }
+  if (input.helpPressed) {
+    state.showHelp = true;
+    return;
+  }
+  if (input.click) {
+    const c = input.click;
+    for (let i = 0; i < rows.length; i++) {
+      const r = rows[i];
+      if (c.x >= r.x && c.x <= r.x + r.w && c.y >= r.y && c.y <= r.y + r.h) {
+        state.menu.row = i;
+        if (r.id === 'start') {
+          startMode(state);
+        } else if (r.id === 'help') {
+          state.showHelp = true;
+        } else {
+          cycleMenuValue(state, r.id, c.x < r.x + 80 ? -1 : 1);
+          state.events.push('control');
+        }
+        return;
+      }
+    }
+    return;
+  }
+  if (input.confirmPressed || input.startPressed) {
+    if (row.id === 'start') startMode(state);
+    else if (row.id === 'help') state.showHelp = true;
+    else {
+      cycleMenuValue(state, row.id, 1);
+      state.events.push('control');
+    }
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Penalty shootout (also decides drawn tournament matches)
+// ---------------------------------------------------------------------------
+
+function placeShootoutActors(state) {
+  const so = state.shootout;
+  const shooterIdx = so.turn === 0 ? 4 : 9;
+  const keeperIdx = so.turn === 0 ? 5 : 0;
+  for (let i = 0; i < state.players.length; i++) {
+    const p = state.players[i];
+    p.vx = 0;
+    p.vy = 0;
+    p.kickT = 0;
+    p.diveT = 0;
+    if (i === shooterIdx) {
+      p.x = SHOOTOUT.spotX - 36;
+      p.y = PITCH_CY;
+      p.face = 0;
+    } else if (i === keeperIdx) {
+      p.x = PITCH.right - 16;
+      p.y = PITCH_CY;
+      p.face = Math.PI;
+    } else if (p.team === 0) {
+      p.x = PITCH_CX - 150;
+      p.y = PITCH_CY - 150 + (i % 5) * 72;
+      p.face = 0;
+    } else {
+      p.x = PITCH_CX + 150;
+      p.y = PITCH_CY - 150 + (i % 5) * 72;
+      p.face = Math.PI;
+    }
+  }
+  const ball = state.ball;
+  ball.x = SHOOTOUT.spotX;
+  ball.y = PITCH_CY;
+  ball.vx = 0;
+  ball.vy = 0;
+  ball.owner = -1;
+  ball.passTarget = -1;
+  ball.flame = false;
+  ball.lastTouch = so.turn;
+  ball.lastPlayer = shooterIdx;
+  state.controlled = shooterIdx;
+}
+
+function setupShootout(state, tiebreak) {
+  state.shootout = {
+    tiebreak,
+    kicks: tiebreak ? SHOOTOUT.tiebreakKicks : SHOOTOUT.kicks,
+    turn: 0,
+    taken: [0, 0],
+    scored: [0, 0],
+    results: [],
+    sub: 'aim',
+    t: 0,
+    aimY: PITCH_CY,
+    shotZone: 1,
+    keeperZone: 1,
+    crossY: PITCH_CY,
+    fromX: SHOOTOUT.spotX,
+    fromY: PITCH_CY,
+    goal: false,
+    msg: '',
+    winner: -1,
+    sudden: false,
+  };
+  placeShootoutActors(state);
+}
+
+function shootoutBeginFly(state) {
+  const so = state.shootout;
+  so.sub = 'fly';
+  so.t = 0;
+  so.fromX = state.ball.x;
+  so.fromY = state.ball.y;
+  const shooterIdx = so.turn === 0 ? 4 : 9;
+  const keeperIdx = so.turn === 0 ? 5 : 0;
+  state.players[shooterIdx].kickT = 0.35;
+  const keeper = state.players[keeperIdx];
+  keeper.diveT = SHOOTOUT.flySeconds + 0.25;
+  keeper.diveDir = so.keeperZone === 0 ? -1 : so.keeperZone === 2 ? 1 : 0;
+  state.events.push('kick');
+}
+
+function shootoutWinner(so) {
+  const [t0, t1] = so.taken;
+  const [s0, s1] = so.scored;
+  if (!so.sudden) {
+    if (s0 > s1 + (so.kicks - t1)) return 0;
+    if (s1 > s0 + (so.kicks - t0)) return 1;
+    if (t0 >= so.kicks && t1 >= so.kicks) {
+      if (s0 !== s1) return s0 > s1 ? 0 : 1;
+      so.sudden = true;
+    }
+    return -1;
+  }
+  if (t0 === t1 && t0 > so.kicks && s0 !== s1) return s0 > s1 ? 0 : 1;
+  return -1;
+}
+
+function finishShootout(state) {
+  const so = state.shootout;
+  state.events.push('whistle_end');
+  if (so.tiebreak && state.tournament) {
+    const won = so.winner === 0;
+    state.tournament.results.push({
+      opp: state.tournament.round,
+      score: [...state.score],
+      shootout: [...so.scored],
+      won,
+    });
+    if (won && state.tournament.round === OPPONENTS.length - 1) {
+      state.tournament.champion = true;
+      state.events.push('trophy');
+      spawnParticles(state, 'confetti', PITCH_CX, PITCH_CY - 80, 120, 340);
+    }
+    if (!won) state.tournament.over = true;
+    state.phase = 'bracket';
+    state.phaseT = 0;
+    return;
+  }
+  if (so.winner === 0) {
+    state.events.push('trophy');
+    spawnParticles(state, 'confetti', PITCH_CX, PITCH_CY - 80, 110, 320);
+  }
+  state.phase = 'shootoutEnd';
+  state.phaseT = 0;
+}
+
+function stepShootout(state, input, dt) {
+  const so = state.shootout;
+  const diff = diffOf(state);
+  so.t += dt;
+  const shooterIdx = so.turn === 0 ? 4 : 9;
+  const keeperIdx = so.turn === 0 ? 5 : 0;
+  const shooter = state.players[shooterIdx];
+  const keeper = state.players[keeperIdx];
+
+  if (so.sub === 'aim') {
+    if (so.turn === 0) {
+      so.aimY = input.aimSeen
+        ? clamp(input.aimY, GOAL.mouthTop - 46, GOAL.mouthBottom + 46)
+        : clamp(PITCH_CY + (input.moveY || 0) * 96, GOAL.mouthTop - 46, GOAL.mouthBottom + 46);
+      shooter.face = angleTo(shooter.x, shooter.y, PITCH.right, so.aimY);
+      if (input.shootPressed || input.click || so.t >= SHOOTOUT.aimSeconds) {
+        so.shotZone = shootoutZoneOf(so.aimY);
+        so.crossY = so.aimY;
+        if (nextRandom(state) < diff.shootoutGuess) {
+          so.keeperZone = so.shotZone;
+        } else {
+          const others = [0, 1, 2].filter((z) => z !== so.shotZone);
+          so.keeperZone = others[Math.floor(nextRandom(state) * 2)];
+        }
+        shootoutBeginFly(state);
+      }
+    } else {
+      so.keeperZone =
+        (input.moveY || 0) < -0.3
+          ? 0
+          : (input.moveY || 0) > 0.3
+            ? 2
+            : input.aimSeen
+              ? shootoutZoneOf(input.aimY)
+              : 1;
+      keeper.y = PITCH_CY + (shootoutZoneCenter(so.keeperZone) - PITCH_CY) * 0.3;
+      if (so.t >= SHOOTOUT.aiAimSeconds) {
+        const r = nextRandom(state);
+        so.shotZone = r < 0.38 ? 0 : r < 0.62 ? 1 : 2;
+        so.crossY = shootoutZoneCenter(so.shotZone) + randomRange(state, -diff.shootoutErr, diff.shootoutErr);
+        shootoutBeginFly(state);
+      }
+    }
+  } else if (so.sub === 'fly') {
+    const k = clamp(so.t / SHOOTOUT.flySeconds, 0, 1);
+    const smooth = k * k * (3 - 2 * k);
+    state.ball.x = so.fromX + (PITCH.right + 12 - so.fromX) * smooth;
+    state.ball.y = so.fromY + (so.crossY - so.fromY) * smooth;
+    state.ball.spin += dt * 22;
+    keeper.y = PITCH_CY + (shootoutZoneCenter(so.keeperZone) - PITCH_CY) * Math.min(1, k * 1.7);
+    if (so.t >= SHOOTOUT.flySeconds) {
+      const inMouth = so.crossY > GOAL.mouthTop + 2 && so.crossY < GOAL.mouthBottom - 2;
+      const centre = shootoutZoneCenter(so.keeperZone);
+      const reach = centre + clamp(so.crossY - centre, -SHOOTOUT.saveReach, SHOOTOUT.saveReach);
+      so.goal = inMouth && Math.abs(so.crossY - reach) > SHOOTOUT.saveWindow;
+      so.taken[so.turn] += 1;
+      so.results.push({ team: so.turn, goal: so.goal });
+      if (so.goal) {
+        so.scored[so.turn] += 1;
+        so.msg = 'GOAL!';
+        state.events.push('goal');
+        spawnParticles(state, 'confetti', state.ball.x, state.ball.y, 40, 240);
+      } else if (!inMouth) {
+        so.msg = 'WIDE!';
+        state.events.push('bounce');
+      } else {
+        so.msg = 'SAVED!';
+        state.saves[1 - so.turn] += 1;
+        state.events.push('save');
+        state.ball.x = PITCH.right - 30;
+        state.ball.y = clamp(so.crossY + (so.crossY < PITCH_CY ? -34 : 34), PITCH.top + 12, PITCH.bottom - 12);
+      }
+      so.sub = 'result';
+      so.t = 0;
+    }
+  } else if (so.sub === 'result') {
+    if (so.t >= SHOOTOUT.resultSeconds) {
+      const winner = shootoutWinner(so);
+      if (winner >= 0) {
+        so.winner = winner;
+        finishShootout(state);
+      } else {
+        so.turn = 1 - so.turn;
+        so.sub = 'aim';
+        so.t = 0;
+        so.msg = '';
+        so.aimY = PITCH_CY;
+        placeShootoutActors(state);
+      }
+    }
+  }
+  for (const p of state.players) integratePlayer(p, dt);
+  stepParticles(state, dt);
+}
+
+function stepShootoutEnd(state, input) {
+  if (input.restartPressed) {
+    startMode(state);
+    return;
+  }
+  const b = SHOOTOUT_END_BUTTON;
+  const clicked =
+    input.click &&
+    input.click.x >= b.x &&
+    input.click.x <= b.x + b.w &&
+    input.click.y >= b.y &&
+    input.click.y <= b.y + b.h;
+  if (input.confirmPressed || input.startPressed || input.backPressed || clicked) {
+    backToMenu(state);
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Tournament bracket intermission
+// ---------------------------------------------------------------------------
+
+function stepBracket(state, input) {
+  const b = BRACKET_BUTTON;
+  const clicked =
+    input.click &&
+    input.click.x >= b.x &&
+    input.click.x <= b.x + b.w &&
+    input.click.y >= b.y &&
+    input.click.y <= b.y + b.h;
+  if (!(input.confirmPressed || input.startPressed || input.restartPressed || clicked)) return;
+  const tour = state.tournament;
+  if (!tour || tour.champion || tour.over) {
+    backToMenu(state);
+    return;
+  }
+  tour.round += 1;
+  resetMatchFields(state);
+  state.matchSeconds = TOURNAMENT_MATCH_SECONDS;
+  state.phase = 'play';
+  state.phaseT = 0;
+  showBanner(
+    state,
+    OPPONENTS[tour.round].roundName,
+    `${teamName(state, 0)} vs ${OPPONENTS[tour.round].name} · win to advance`,
+  );
+  state.events.push('whistle_start');
 }
 
 export function resetKickoff(state, kickingTeam) {
@@ -313,6 +800,20 @@ function shootBall(state, shooterIdx, aimX, aimY, power) {
   p.kickT = 0.38;
   p.face = angle;
   state.shots[p.team] += 1;
+  // On target: the shot's straight-line projection crosses the attacked
+  // goal line inside the mouth (saves and goals both start on target).
+  const lineX = attackGoalX(p.team);
+  const toward = p.team === 0 ? ball.vx > 1 : ball.vx < -1;
+  let counted = false;
+  if (toward) {
+    const t = (lineX - ball.x) / ball.vx;
+    const crossY = ball.y + ball.vy * t;
+    if (crossY > GOAL.mouthTop - 4 && crossY < GOAL.mouthBottom + 4) {
+      state.stats.onTarget[p.team] += 1;
+      counted = true;
+    }
+  }
+  state.shotMark = { team: p.team, clock: state.clock, counted };
   state.lastShot.power = power;
   state.lastShot.t = 0;
   state.lastShot.dragon = ball.flame;
@@ -340,6 +841,7 @@ function passBall(state, passerIdx, targetIdx) {
   ball.flame = false;
   p.kickT = 0.22;
   p.face = angle;
+  state.stats.passes[p.team] += 1;
   state.events.push('pass');
 }
 
@@ -467,11 +969,14 @@ function keeperTarget(state, keeper) {
   const ballDist = distance(keeper.x, keeper.y, ball.x, ball.y);
   const ballComing =
     ball.owner < 0 && (dir > 0 ? ball.vx < -40 : ball.vx > 40);
+  // The computer keeper's speed is a difficulty parameter; the player's
+  // keeper is constant so difficulty never weakens the player's own team.
+  const speed = keeper.team === 1 ? diffOf(state).keeperSpeed : SPEEDS.keeper;
   if (ball.owner < 0 && ballDist < 150 && !ballComing) {
     // Loose ball close to goal: come and claim it.
-    return { x: ball.x, y: ball.y, speed: SPEEDS.keeper };
+    return { x: ball.x, y: ball.y, speed };
   }
-  return { x: homeX, y: homeY, speed: SPEEDS.keeper };
+  return { x: homeX, y: homeY, speed };
 }
 
 function aiCarrierDecide(state, idx) {
@@ -480,13 +985,16 @@ function aiCarrierDecide(state, idx) {
   const goalX = attackGoalX(p.team);
   const distGoal = distance(p.x, p.y, goalX, PITCH_CY);
   const keeper = state.players[playerIndex(1 - p.team, 0)];
+  // Difficulty shapes the computer carrier: range, aim error, reaction.
+  // The player's AI teammates always use the NORMAL parameters.
+  const diff = p.team === 1 ? diffOf(state) : DIFFICULTY[1];
   // Shoot when in range: aim for the corner away from the keeper.
-  if (distGoal < 360 && nextRandom(state) < 0.9) {
+  if (distGoal < diff.shotRange && nextRandom(state) < 0.9) {
     const aimY =
       keeper.y < PITCH_CY
         ? GOAL.mouthBottom - 16
         : GOAL.mouthTop + 16;
-    const error = randomRange(state, -22, 22);
+    const error = randomRange(state, -diff.shotErr, diff.shotErr);
     const power = clamp(0.5 + distGoal / 600, 0.5, 1);
     shootBall(state, idx, goalX, aimY + error, power);
     return;
@@ -520,7 +1028,7 @@ function aiPlayerTarget(state, idx, dt) {
   if (ball.owner === idx) {
     // Dribble at the goal, steering away from the nearest defender.
     if (p.decideT <= 0) {
-      p.decideT = 0.18;
+      p.decideT = myTeam === 1 ? diffOf(state).react : DIFFICULTY[1].react;
       aiCarrierDecide(state, idx);
       if (ball.owner !== idx) return { x: p.x, y: p.y, speed: SPEEDS.ai };
     }
@@ -601,13 +1109,48 @@ function aiPlayerTarget(state, idx, dt) {
 }
 
 function stepAiPlayers(state, dt) {
+  const ball = state.ball;
+  // The pressing defender may lunge at the carrier. Aggression is a
+  // difficulty parameter for the computer team; the player's teammates
+  // lunge at the NORMAL rate. A lunge that misses the ball is a foul.
+  let presser = -1;
+  if (ball.owner >= 0) {
+    const carrier = state.players[ball.owner];
+    presser = nearestOutfield(state, 1 - carrier.team, carrier.x, carrier.y, -1);
+  }
   for (let idx = 0; idx < state.players.length; idx++) {
     if (idx === state.controlled) continue;
     const p = state.players[idx];
     const target = aiPlayerTarget(state, idx, dt);
     let speed = target.speed;
+    if (p.team === 1 && p.role !== 'GK') speed *= diffOf(state).aiSpeedMul;
     if (p.stumbleT > 0) speed *= 0.45;
-    moveToward(p, target.x, target.y, speed, dt);
+    if (p.lungeT <= 0) moveToward(p, target.x, target.y, speed, dt);
+    if (
+      idx === presser &&
+      ball.owner >= 0 &&
+      p.lungeCooldown <= 0 &&
+      p.stumbleT <= 0
+    ) {
+      const carrier = state.players[ball.owner];
+      const d = distance(p.x, p.y, carrier.x, carrier.y);
+      const aggro = p.team === 1 ? diffOf(state).lungeAggro : DIFFICULTY[1].lungeAggro;
+      // A defender directly behind the carrier contains instead of
+      // lunging: a tackle from behind can only foul, never win the ball.
+      const behind =
+        (carrier.x - p.x) * Math.cos(carrier.face) +
+          (carrier.y - p.y) * Math.sin(carrier.face) >
+        d * 0.55;
+      if (d < 105 && !behind && nextRandom(state) < aggro * dt * 3) {
+        const angle = angleTo(p.x, p.y, carrier.x + carrier.vx * 0.1, carrier.y + carrier.vy * 0.1);
+        p.vx = Math.cos(angle) * SPEEDS.lunge;
+        p.vy = Math.sin(angle) * SPEEDS.lunge;
+        p.face = angle;
+        p.lungeT = 0.22;
+        p.lungeCooldown = 2.6;
+        state.events.push('lunge');
+      }
+    }
   }
 }
 
@@ -646,11 +1189,66 @@ function stepBallOwned(state, dt) {
     const radius = lunging ? LUNGE_STEAL_RADIUS + PLAYER_RADIUS : STEAL_RADIUS + PLAYER_RADIUS;
     if (dist < radius) {
       if (lunging) {
+        // A lunge wins the ball cleanly only when it reaches the ball;
+        // crashing into the carrier instead is a foul and a free kick.
+        const ballDist = distance(d.x, d.y, ball.x, ball.y);
+        if (ballDist < LUNGE_STEAL_RADIUS + 10) {
+          stealBall(state, idx);
+          return;
+        }
+        if (state.foulCooldown <= 0 && dist < PLAYER_RADIUS * 2 + 4) {
+          callFoul(state, idx, ball.owner);
+          return;
+        }
+        continue;
+      }
+      const stealMul = d.team === 1 ? diffOf(state).stealMul : 1;
+      if (nextRandom(state) < 0.34 * stealMul * dt) {
         stealBall(state, idx);
         return;
       }
-      if (nextRandom(state) < 0.34 * dt) {
-        stealBall(state, idx);
+    }
+  }
+}
+
+function callFoul(state, foulerIdx, victimIdx) {
+  const fouler = state.players[foulerIdx];
+  const victimTeam = state.players[victimIdx].team;
+  state.stats.fouls[fouler.team] += 1;
+  fouler.yellow += 1;
+  fouler.lungeT = 0;
+  fouler.lungeCooldown = 2.2;
+  state.foulCooldown = 2.5;
+  state.events.push('foul');
+  spawnParticles(state, 'dust', state.ball.x, state.ball.y, 8, 90);
+  // Free kick from the foul spot, kept a fair distance from either goal
+  // line so a foul in the box is a dangerous free kick, not a tap-in.
+  const spotX = clamp(state.ball.x, PITCH.left + 84, PITCH.right - 84);
+  const spotY = clamp(state.ball.y, PITCH.top + 36, PITCH.bottom - 36);
+  startSetPiece(state, 'freekick', victimTeam, spotX, spotY);
+  showBanner(
+    state,
+    'FOUL!',
+    `${teamName(state, victimTeam)} free kick · yellow card No. ${fouler.num}`,
+  );
+}
+
+function checkFouls(state) {
+  // A lunge that crashes into an opponent who does not have the ball is
+  // also a foul (the carrier case is judged inside stepBallOwned, where
+  // clean ball contact can still win the tackle).
+  if (state.foulCooldown > 0 || state.phase !== 'play') return;
+  const ball = state.ball;
+  for (let i = 0; i < state.players.length; i++) {
+    const p = state.players[i];
+    if (p.lungeT <= 0 || p.role === 'GK') continue;
+    for (let j = 0; j < state.players.length; j++) {
+      if (j === i || j === ball.owner) continue;
+      const opp = state.players[j];
+      if (opp.team === p.team) continue;
+      const d = distance(p.x, p.y, opp.x, opp.y);
+      if (d < PLAYER_RADIUS * 2 + 2 && distance(p.x, p.y, ball.x, ball.y) > 46) {
+        callFoul(state, i, j);
         return;
       }
     }
@@ -733,7 +1331,8 @@ function keeperSaveCheck(state, idx) {
   const d = distance(keeper.x, keeper.y, ball.x, ball.y);
   if (d > KEEPER_SAVE_RADIUS + BALL_RADIUS) return false;
   const speed = Math.hypot(ball.vx, ball.vy);
-  const saveChance = clamp(1.12 - speed / 1500 - d / 340, 0.22, 0.97);
+  const saveMul = keeper.team === 1 ? diffOf(state).keeperSaveMul : 1;
+  const saveChance = clamp((1.12 - speed / 1500 - d / 340) * saveMul, 0.05, 0.98);
   keeper.diveT = 0.42;
   keeper.diveDir = ball.y < keeper.y ? -1 : 1;
   if (nextRandom(state) > saveChance) return false; // beaten: the shot flies on
@@ -760,17 +1359,32 @@ function keeperSaveCheck(state, idx) {
 
 function onGoal(state, scoringTeam) {
   state.score[scoringTeam] += 1;
+  // A goal is by definition on target. Dribbled-in goals and deflections
+  // were not counted at shot time, so count them here exactly once.
+  const mark = state.shotMark;
+  if (!mark || mark.team !== scoringTeam || state.clock - mark.clock > 4) {
+    state.shots[scoringTeam] += 1;
+    state.stats.onTarget[scoringTeam] += 1;
+  } else if (!mark.counted) {
+    state.stats.onTarget[scoringTeam] += 1;
+  }
+  state.shotMark = null;
   state.phase = 'goal';
   state.phaseT = 0;
   state.scorer = state.ball.lastPlayer;
   state.endAfterGoal =
-    state.goldenGoal || state.clock >= MATCH_SECONDS;
+    state.goldenGoal || state.clock >= state.matchSeconds;
+  // Freeze the last seconds of play for the slow-motion replay.
+  state.replay =
+    state.replayBuf.length > 24
+      ? { frames: state.replayBuf.slice(-170), t: 0 }
+      : null;
   const scorerName =
     state.scorer >= 0 ? `No. ${state.players[state.scorer].num} scores` : '';
   showBanner(
     state,
     'GOAL!',
-    `${TEAMS[scoringTeam].name} ${state.score[0]}–${state.score[1]} ${TEAMS[1 - scoringTeam].name}${scorerName ? ' · ' + scorerName : ''}`,
+    `${teamName(state, scoringTeam)} ${state.score[0]}–${state.score[1]} ${teamName(state, 1 - scoringTeam)}${scorerName ? ' · ' + scorerName : ''}`,
   );
   state.events.push('goal');
   for (const p of state.players) {
@@ -783,7 +1397,13 @@ function onGoal(state, scoringTeam) {
 function startSetPiece(state, kind, team, ballX, ballY) {
   state.phase = 'setpiece';
   state.phaseT = 0;
-  state.setPiece = { kind, team, t: SET_PIECE_SECONDS, x: ballX, y: ballY };
+  state.setPiece = {
+    kind,
+    team,
+    t: kind === 'freekick' ? FOUL_FREEKICK_SECONDS : SET_PIECE_SECONDS,
+    x: ballX,
+    y: ballY,
+  };
   const ball = state.ball;
   ball.x = ballX;
   ball.y = ballY;
@@ -792,20 +1412,29 @@ function startSetPiece(state, kind, team, ballX, ballY) {
   ball.owner = -1;
   ball.passTarget = -1;
   ball.flame = false;
-  if (kind === 'corner') {
+  if (kind === 'freekick') {
+    const takerIdx = nearestOutfield(state, team, ballX, ballY, -1);
+    const taker = state.players[takerIdx];
+    taker.x = ballX - TEAMS[team].attackDir * 24;
+    taker.y = ballY;
+    taker.face = TEAMS[team].attackDir > 0 ? 0 : Math.PI;
+    state.setPiece.taker = takerIdx;
+    state.events.push('foul');
+  } else if (kind === 'corner') {
+    state.stats.corners[team] += 1;
     const takerIdx = nearestOutfield(state, team, ballX, ballY, -1);
     const taker = state.players[takerIdx];
     taker.x = ballX - TEAMS[team].attackDir * 20;
     taker.y = ballY + (ballY < PITCH_CY ? 20 : -20);
     state.setPiece.taker = takerIdx;
-    showBanner(state, 'CORNER', `${TEAMS[team].name} to take it`);
+    showBanner(state, 'CORNER', `${teamName(state, team)} to take it`);
     state.events.push('corner');
   } else {
     const keeper = state.players[playerIndex(team, 0)];
     keeper.x = ballX - TEAMS[team].attackDir * 22;
     keeper.y = ballY;
     state.setPiece.taker = playerIndex(team, 0);
-    showBanner(state, 'GOAL KICK', `${TEAMS[team].name} ball`);
+    showBanner(state, 'GOAL KICK', `${teamName(state, team)} ball`);
     state.events.push('goalkick');
   }
 }
@@ -814,6 +1443,39 @@ function executeSetPiece(state) {
   const sp = state.setPiece;
   const ball = state.ball;
   const dir = TEAMS[sp.team].attackDir;
+  if (sp.kind === 'freekick') {
+    if (sp.team === 0) {
+      // The player's free kick: hand possession to the taker with a
+      // shield, so the player chooses to shoot, pass or dribble.
+      ball.owner = sp.taker;
+      ball.lastTouch = 0;
+      ball.lastPlayer = sp.taker;
+      ball.shieldT = 1.1;
+      state.controlled = sp.taker;
+      state.setPiece = null;
+      state.phase = 'play';
+      state.phaseT = 0;
+      return;
+    }
+    const goalX = attackGoalX(1);
+    const distGoal = distance(ball.x, ball.y, goalX, PITCH_CY);
+    if (distGoal < 460) {
+      const keeper = state.players[0];
+      const aimY = keeper.y < PITCH_CY ? GOAL.mouthBottom - 14 : GOAL.mouthTop + 14;
+      const err = randomRange(state, -diffOf(state).shotErr, diffOf(state).shotErr);
+      ball.owner = sp.taker;
+      shootBall(state, sp.taker, goalX, aimY + err, clamp(0.55 + distGoal / 700, 0.55, 1));
+    } else {
+      ball.owner = sp.taker;
+      const target = mostOpenTeammate(state, sp.taker);
+      if (target >= 0) passBall(state, sp.taker, target);
+      else ball.owner = sp.taker;
+    }
+    state.setPiece = null;
+    state.phase = 'play';
+    state.phaseT = 0;
+    return;
+  }
   if (sp.kind === 'corner') {
     const goalX = attackGoalX(sp.team);
     const targetX = goalX - dir * randomRange(state, 90, 150);
@@ -960,11 +1622,11 @@ function stepBallLoose(state, dt) {
 function stepClock(state, dt) {
   if (state.phase !== 'play' && state.phase !== 'setpiece') return;
   state.clock += dt;
-  if (state.clock >= GOLDEN_GOAL_CAP_SECONDS) {
+  if (state.clock >= state.matchSeconds + 30) {
     finishMatch(state);
     return;
   }
-  if (state.clock >= MATCH_SECONDS) {
+  if (state.clock >= state.matchSeconds) {
     if (state.score[0] !== state.score[1]) {
       finishMatch(state);
     } else if (!state.goldenGoal) {
@@ -976,10 +1638,32 @@ function stepClock(state, dt) {
 }
 
 function finishMatch(state) {
-  state.phase = 'fulltime';
-  state.phaseT = 0;
   state.charge.active = false;
   state.events.push('whistle_end');
+  if (state.tournament) {
+    const winner = winnerOf(state);
+    if (winner === -1) {
+      // A drawn knockout match is decided from the penalty spot.
+      setupShootout(state, true);
+      state.phase = 'shootout';
+      state.phaseT = 0;
+      showBanner(state, 'PENALTIES DECIDE IT', 'Best of three from the spot');
+      return;
+    }
+    const won = winner === 0;
+    state.tournament.results.push({
+      opp: state.tournament.round,
+      score: [...state.score],
+      shootout: null,
+      won,
+    });
+    if (won && state.tournament.round === OPPONENTS.length - 1) {
+      state.tournament.champion = true;
+    }
+    if (!won) state.tournament.over = true;
+  }
+  state.phase = 'fulltime';
+  state.phaseT = 0;
 }
 
 export function winnerOf(state) {
@@ -988,32 +1672,158 @@ export function winnerOf(state) {
   return -1;
 }
 
+export function possessionPct(state) {
+  const [a, b] = state.stats.possession;
+  const total = a + b;
+  if (total <= 0) return [50, 50];
+  const pa = Math.round((a / total) * 100);
+  return [pa, 100 - pa];
+}
+
+export function modeLabel(state) {
+  const diff = DIFFICULTY[state.settings.difficulty].name;
+  if (state.phase === 'title') {
+    return `${MODES.find((m) => m.id === state.settings.mode).name} · ${diff}`;
+  }
+  if (state.phase === 'shootout' || state.phase === 'shootoutEnd') {
+    return state.shootout && state.shootout.tiebreak
+      ? 'PENALTY TIEBREAK'
+      : `PENALTY SHOOTOUT · ${diff}`;
+  }
+  if (state.tournament) {
+    return `TOURNAMENT · ${OPPONENTS[state.tournament.round].roundName} · ${diff}`;
+  }
+  return `QUICK MATCH · ${diff}`;
+}
+
+function recordReplayFrame(state) {
+  state.stepCount += 1;
+  if (state.stepCount % 2 !== 0) return;
+  state.replayBuf.push({
+    bx: state.ball.x,
+    by: state.ball.y,
+    flame: state.ball.flame,
+    spin: state.ball.spin,
+    ps: state.players.map((p) => [p.x, p.y, p.face, p.diveT > 0 ? p.diveDir : 0, p.celebrateT > 0 ? 1 : 0, p.kickT > 0 ? 1 : 0]),
+  });
+  if (state.replayBuf.length > 320) state.replayBuf.shift();
+}
+
+function afterGoal(state) {
+  if (state.endAfterGoal) {
+    finishMatch(state);
+  } else {
+    const conceding = state.scorer >= 0 ? 1 - state.players[state.scorer].team : 0;
+    resetKickoff(state, conceding);
+    state.phase = 'play';
+    state.phaseT = 0;
+    showBanner(state, 'KICK OFF', `${teamName(state, conceding)} to restart`);
+    state.events.push('whistle_start');
+  }
+}
+
+function stepReplay(state, input, dt) {
+  const replay = state.replay;
+  if (!replay) {
+    afterGoal(state);
+    return;
+  }
+  replay.t += dt;
+  // Frames were recorded every second step (30 per second); playing them
+  // at 18 per second gives a gentle slow motion.
+  const idx = Math.min(replay.frames.length - 1, Math.floor(replay.t * 18));
+  state.replayView = replay.frames[idx];
+  state.replayProgress = replay.frames.length > 1 ? idx / (replay.frames.length - 1) : 1;
+  const done =
+    replay.t >= REPLAY_SECONDS ||
+    idx >= replay.frames.length - 1 ||
+    input.startPressed ||
+    input.confirmPressed ||
+    input.shootPressed ||
+    input.click;
+  for (const p of state.players) integratePlayer(p, dt);
+  stepParticles(state, dt);
+  if (done) {
+    state.replay = null;
+    state.replayView = null;
+    afterGoal(state);
+  }
+}
+
+function stepFullTime(state, input) {
+  const primary = FULLTIME_BUTTONS.primary;
+  const menuBtn = FULLTIME_BUTTONS.menu;
+  const inRect = (b) =>
+    input.click &&
+    input.click.x >= b.x &&
+    input.click.x <= b.x + b.w &&
+    input.click.y >= b.y &&
+    input.click.y <= b.y + b.h;
+  if (inRect(menuBtn) || input.backPressed) {
+    backToMenu(state);
+    return;
+  }
+  if (input.restartPressed || input.confirmPressed || input.startPressed || inRect(primary)) {
+    if (state.tournament) {
+      state.phase = 'bracket';
+      state.phaseT = 0;
+      if (state.tournament.champion) {
+        state.events.push('trophy');
+        spawnParticles(state, 'confetti', PITCH_CX, PITCH_CY - 80, 120, 340);
+      }
+    } else {
+      startMode(state);
+    }
+  }
+}
+
 export function stepMatch(state, input, dt) {
   state.events = [];
   state.phaseT += dt;
   state.banner.t += dt;
   state.lastShot.t += dt;
+  if (state.foulCooldown > 0) state.foulCooldown -= dt;
 
   if (state.phase === 'title') {
-    if (input.startPressed) {
-      state.phase = 'play';
-      state.phaseT = 0;
-      showBanner(state, 'KICK OFF', 'Tigers vs Dragons · 2:00 on the clock');
-      state.events.push('whistle_start');
-    }
+    stepMenu(state, input);
+    stepParticles(state, dt);
+    return state;
+  }
+
+  // Help and quit-to-menu work from every in-game phase. The browser
+  // shell freezes the simulation while help is open.
+  if (input.helpPressed) state.showHelp = !state.showHelp;
+  if (
+    input.backPressed &&
+    (state.phase === 'play' || state.phase === 'setpiece' || state.phase === 'shootout')
+  ) {
+    backToMenu(state);
+    return state;
+  }
+
+  if (state.phase === 'shootout') {
+    stepShootout(state, input, dt);
+    return state;
+  }
+  if (state.phase === 'shootoutEnd') {
+    stepShootoutEnd(state, input);
+    stepParticles(state, dt);
+    return state;
+  }
+  if (state.phase === 'bracket') {
+    stepBracket(state, input);
     stepParticles(state, dt);
     return state;
   }
 
   if (state.phase === 'fulltime') {
-    if (input.restartPressed) {
-      const fresh = createMatch(state.rngState + 7919);
-      Object.assign(state, fresh);
-      state.phase = 'play';
-      showBanner(state, 'KICK OFF', 'Rematch · Tigers vs Dragons');
-      state.events.push('whistle_start');
-    }
+    stepFullTime(state, input);
     stepParticles(state, dt);
+    return state;
+  }
+
+  if (state.phase === 'replay') {
+    stepReplay(state, input, dt);
     return state;
   }
 
@@ -1032,15 +1842,14 @@ export function stepMatch(state, input, dt) {
     for (const p of state.players) integratePlayer(p, dt);
     stepParticles(state, dt);
     if (state.phaseT >= GOAL_CELEBRATION_SECONDS) {
-      if (state.endAfterGoal) {
-        finishMatch(state);
-      } else {
-        const conceding = state.scorer >= 0 ? 1 - state.players[state.scorer].team : 0;
-        resetKickoff(state, conceding);
-        state.phase = 'play';
+      if (state.replay) {
+        state.phase = 'replay';
         state.phaseT = 0;
-        showBanner(state, 'KICK OFF', `${TEAMS[conceding].name} to restart`);
-        state.events.push('whistle_start');
+        state.replay.t = 0;
+        state.replayView = state.replay.frames[0];
+        state.events.push('replay');
+      } else {
+        afterGoal(state);
       }
     }
     return state;
@@ -1048,7 +1857,7 @@ export function stepMatch(state, input, dt) {
 
   // play and setpiece share player movement; setpiece freezes the ball.
   stepClock(state, dt);
-  if (state.phase === 'fulltime') return state;
+  if (state.phase === 'fulltime' || state.phase === 'shootout') return state;
 
   if (state.phase === 'play') {
     pickControlled(state);
@@ -1057,14 +1866,26 @@ export function stepMatch(state, input, dt) {
   stepAiPlayers(state, dt);
   for (const p of state.players) integratePlayer(p, dt);
   separatePlayers(state);
+  checkFouls(state);
 
   if (state.phase === 'setpiece') {
     state.setPiece.t -= dt;
     if (state.setPiece.t <= 0) executeSetPiece(state);
-  } else if (state.ball.owner >= 0) {
-    stepBallOwned(state, dt);
-  } else {
-    stepBallLoose(state, dt);
+  } else if (state.phase === 'play') {
+    if (state.ball.owner >= 0) {
+      stepBallOwned(state, dt);
+    } else {
+      stepBallLoose(state, dt);
+    }
+  }
+
+  if (state.phase === 'play' || state.phase === 'setpiece') {
+    if (state.ball.owner >= 0) {
+      state.stats.possession[state.players[state.ball.owner].team] += dt;
+    }
+    state.ball.spin +=
+      (Math.hypot(state.ball.vx, state.ball.vy) * dt) / BALL_RADIUS * 0.55;
+    recordReplayFrame(state);
   }
 
   stepParticles(state, dt);

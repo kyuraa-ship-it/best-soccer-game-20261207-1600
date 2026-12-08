@@ -142,6 +142,20 @@ export function createAudio() {
         setTimeout(() => tone(659, 0.18, 'triangle', 0.3), 130);
         setTimeout(() => tone(784, 0.3, 'triangle', 0.32), 260);
         break;
+      case 'foul':
+        whistle(false);
+        setTimeout(() => whistle(false), 180);
+        break;
+      case 'replay':
+        noise(0.35, 0.12, 900);
+        tone(392, 0.2, 'sine', 0.14, 523);
+        break;
+      case 'trophy':
+        noise(1.2, 0.3, 1300);
+        [523, 659, 784, 1046].forEach((f, i) =>
+          setTimeout(() => tone(f, 0.34, 'triangle', 0.3), i * 150),
+        );
+        break;
       default:
         break;
     }

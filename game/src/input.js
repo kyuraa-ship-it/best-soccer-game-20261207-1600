@@ -11,10 +11,16 @@ export function createInput(canvas, stage) {
   let restartQueued = false;
   let pauseQueued = false;
   let clickQueued = null;
+  let navXQueued = 0;
+  let navYQueued = 0;
+  let confirmQueued = false;
+  let helpQueued = false;
+  let backQueued = false;
 
   const GAME_KEYS = new Set([
     'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Space',
     'KeyW', 'KeyA', 'KeyS', 'KeyD', 'KeyX', 'KeyP', 'KeyR', 'Enter',
+    'KeyH', 'KeyQ', 'Escape',
   ]);
 
   function onKeyDown(e) {
@@ -22,9 +28,19 @@ export function createInput(canvas, stage) {
     if (e.repeat) return;
     keys.add(e.code);
     if (e.code === 'KeyX') passQueued = true;
-    if (e.code === 'Enter' || e.code === 'Space') startQueued = true;
+    if (e.code === 'Enter' || e.code === 'Space') {
+      startQueued = true;
+      confirmQueued = true;
+    }
     if (e.code === 'KeyR') restartQueued = true;
     if (e.code === 'KeyP' || e.code === 'Escape') pauseQueued = true;
+    if (e.code === 'Escape') backQueued = true;
+    if (e.code === 'KeyH') helpQueued = true;
+    if (e.code === 'KeyQ') backQueued = true;
+    if (e.code === 'ArrowUp' || e.code === 'KeyW') navYQueued = -1;
+    if (e.code === 'ArrowDown' || e.code === 'KeyS') navYQueued = 1;
+    if (e.code === 'ArrowLeft' || e.code === 'KeyA') navXQueued = -1;
+    if (e.code === 'ArrowRight' || e.code === 'KeyD') navXQueued = 1;
   }
   function onKeyUp(e) {
     keys.delete(e.code);
@@ -84,6 +100,11 @@ export function createInput(canvas, stage) {
       startPressed: startQueued,
       restartPressed: restartQueued,
       pausePressed: pauseQueued,
+      navX: navXQueued,
+      navY: navYQueued,
+      confirmPressed: confirmQueued,
+      helpPressed: helpQueued,
+      backPressed: backQueued,
       click: clickQueued,
       aimX: mouse.x,
       aimY: mouse.y,
@@ -94,6 +115,11 @@ export function createInput(canvas, stage) {
     startQueued = false;
     restartQueued = false;
     pauseQueued = false;
+    navXQueued = 0;
+    navYQueued = 0;
+    confirmQueued = false;
+    helpQueued = false;
+    backQueued = false;
     clickQueued = null;
     return snap;
   }
