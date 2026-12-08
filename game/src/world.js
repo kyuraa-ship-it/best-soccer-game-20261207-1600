@@ -270,6 +270,14 @@ function separatePlayers(state) {
       }
     }
   }
+  // Separation pushes can shove a crowded player past the pitch margin
+  // that integratePlayer just enforced; re-clamp to the same bounds so
+  // no player ever ends a step outside them.
+  const m = PLAYER_RADIUS;
+  for (const p of ps) {
+    p.x = clamp(p.x, PITCH.left - 30, PITCH.right + 30);
+    p.y = clamp(p.y, PITCH.top + m - 6, PITCH.bottom - m + 6);
+  }
 }
 
 function nearestOutfield(state, team, x, y, skipIndex) {
