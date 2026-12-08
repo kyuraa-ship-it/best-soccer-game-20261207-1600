@@ -1,0 +1,37 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Shaolin Strike — 5v5 Kung-Fu Soccer</title>
+<style>
+  html, body {
+    margin: 0;
+    padding: 0;
+    background: #06281a;
+    min-height: 100vh;
+  }
+  body {
+    display: grid;
+    place-items: center;
+  }
+  canvas {
+    display: block;
+    width: min(100vw, 160vh);
+    height: auto;
+    box-shadow: 0 10px 40px rgba(0, 0, 0, 0.55);
+  }
+  .fallback {
+    color: #e2e8f0;
+    font-family: Arial, sans-serif;
+    text-align: center;
+    padding: 2rem;
+  }
+</style>
+</head>
+<body>
+<canvas id="game" width="1280" height="800"></canvas>
+<noscript><p class="fallback">Shaolin Strike needs JavaScript: a 5v5 kung-fu soccer match, Tigers vs Dragons, two minutes on the clock.</p></noscript>
+<script type="module" src="src/main.js"></script>
+</body>
+</html>
