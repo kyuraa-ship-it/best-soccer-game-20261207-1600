@@ -80,20 +80,64 @@ export const TEAMS = [
   },
 ];
 
-// Formation homes for team 0; team 1 mirrors x across the pitch centre.
-export const FORMATION = [
-  { role: 'GK', num: 1, x: PITCH.left + 28, y: PITCH_CY },
-  { role: 'DF', num: 4, x: PITCH.left + 236, y: PITCH_CY - 130 },
-  { role: 'DF', num: 5, x: PITCH.left + 236, y: PITCH_CY + 130 },
-  { role: 'MF', num: 8, x: PITCH.left + 406, y: PITCH_CY },
-  { role: 'FW', num: 9, x: PITCH_CX - 60, y: PITCH_CY },
+// Selectable formations: three shapes with different homes (team-0
+// coordinates; team 1 mirrors x). 2-1-1 = the counting entry's homes.
+export const FORMATIONS = [
+  {
+    name: '2-1-1',
+    label: '2-1-1 BALANCED',
+    spots: [
+      { role: 'GK', num: 1, x: PITCH.left + 28, y: PITCH_CY },
+      { role: 'DF', num: 4, x: PITCH.left + 236, y: PITCH_CY - 130 },
+      { role: 'DF', num: 5, x: PITCH.left + 236, y: PITCH_CY + 130 },
+      { role: 'MF', num: 8, x: PITCH.left + 406, y: PITCH_CY },
+      { role: 'FW', num: 9, x: PITCH_CX - 60, y: PITCH_CY },
+    ],
+  },
+  {
+    name: '1-2-1',
+    label: '1-2-1 MIDFIELD',
+    spots: [
+      { role: 'GK', num: 1, x: PITCH.left + 28, y: PITCH_CY },
+      { role: 'DF', num: 4, x: PITCH.left + 246, y: PITCH_CY },
+      { role: 'MF', num: 6, x: PITCH.left + 416, y: PITCH_CY - 122 },
+      { role: 'MF', num: 8, x: PITCH.left + 416, y: PITCH_CY + 122 },
+      { role: 'FW', num: 9, x: PITCH_CX - 40, y: PITCH_CY },
+    ],
+  },
+  {
+    name: '1-1-2',
+    label: '1-1-2 ATTACK',
+    spots: [
+      { role: 'GK', num: 1, x: PITCH.left + 28, y: PITCH_CY },
+      { role: 'DF', num: 4, x: PITCH.left + 246, y: PITCH_CY },
+      { role: 'MF', num: 8, x: PITCH.left + 396, y: PITCH_CY },
+      { role: 'FW', num: 9, x: PITCH_CX - 72, y: PITCH_CY - 112 },
+      { role: 'FW', num: 10, x: PITCH_CX - 72, y: PITCH_CY + 112 },
+    ],
+  },
 ];
 
-export function formationHome(team, index) {
-  const base = FORMATION[index];
+// Formation homes for team 0; team 1 mirrors x across the pitch centre.
+export const FORMATION = FORMATIONS[0].spots;
+
+export function formationHome(team, index, formation = 0) {
+  const base = FORMATIONS[formation].spots[index];
   if (team === 0) return { x: base.x, y: base.y };
   return { x: PITCH.left + PITCH.right - base.x, y: base.y };
 }
+
+// Sprint stamina: sprinting drains, jogging/standing recover.
+export const STAMINA = {
+  drain: 0.11, // per second of human sprinting
+  regenMove: 0.2,
+  regenIdle: 0.34,
+  aiDrain: 0.1, // per second of AI pressing / carrier burst
+  aiRegen: 0.14,
+  fadeBelow: 0.2,
+  exhausted: 0.03,
+  tiredFloor: 0.5, // share of the sprint bonus a drained player keeps
+};
 
 export function goalLineX(team) {
   // The line of the goal this team defends.
@@ -190,7 +234,7 @@ export const KITS = [
   },
 ];
 
-// Tournament ladder: three rounds, the Dragons wait in the final.
+// Tournament ladder; each opponent brings its own formation.
 export const OPPONENTS = [
   {
     roundName: 'QUARTER-FINAL',
@@ -200,6 +244,7 @@ export const OPPONENTS = [
     dark: '#334155',
     light: '#cbd5e1',
     keeperColor: '#38bdf8',
+    formation: 0,
   },
   {
     roundName: 'SEMI-FINAL',
@@ -209,6 +254,7 @@ export const OPPONENTS = [
     dark: '#5b21b6',
     light: '#c4b5fd',
     keeperColor: '#f472b6',
+    formation: 1,
   },
   {
     roundName: 'FINAL',
@@ -218,6 +264,7 @@ export const OPPONENTS = [
     dark: '#1d4ed8',
     light: '#93c5fd',
     keeperColor: '#a855f7',
+    formation: 2,
   },
 ];
 
@@ -253,11 +300,13 @@ export function shootoutZoneOf(y) {
 // Menu and button geometry shared by the renderer (drawing) and the
 // simulation (click hit-testing), so what is drawn is what is clickable.
 export const MENU_ROWS = [
-  { id: 'mode', label: 'MODE', x: 360, y: 292, w: 560, h: 52 },
-  { id: 'difficulty', label: 'DIFFICULTY', x: 360, y: 356, w: 560, h: 52 },
-  { id: 'kit', label: 'YOUR TEAM', x: 360, y: 420, w: 560, h: 52 },
-  { id: 'help', label: 'HOW TO PLAY', x: 360, y: 484, w: 560, h: 52 },
-  { id: 'start', label: 'START', x: 460, y: 552, w: 360, h: 60 },
+  { id: 'mode', label: 'MODE', x: 292, y: 252, w: 452, h: 46 },
+  { id: 'players', label: 'PLAYERS', x: 292, y: 304, w: 452, h: 46 },
+  { id: 'difficulty', label: 'DIFFICULTY', x: 292, y: 356, w: 452, h: 46 },
+  { id: 'formation', label: 'FORMATION', x: 292, y: 408, w: 452, h: 46 },
+  { id: 'kit', label: 'YOUR TEAM', x: 292, y: 460, w: 452, h: 46 },
+  { id: 'help', label: 'HOW TO PLAY', x: 292, y: 512, w: 452, h: 46 },
+  { id: 'start', label: 'START', x: 292, y: 566, w: 452, h: 56 },
 ];
 
 export const FULLTIME_BUTTONS = {

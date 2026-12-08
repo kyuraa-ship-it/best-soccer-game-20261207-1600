@@ -1,12 +1,9 @@
-// Screenshot staging: ?shot=<name>&seed=<n> freezes the match in a posed,
-// deterministic scene rendered by the game's own code, so the four
-// screenshots in screenshots/ are real frames of this game at its best:
-// the main menu, a Dragon Strike on HARD, the goal replay, and the
-// tournament-winning full-time statistics.
+// Screenshot staging: ?shot=<name>&seed=<n> freezes a posed scene
+// rendered by the game's own code (strike, menu, goal, fulltime).
 
 import { PITCH, PITCH_CX, PITCH_CY } from './config.js';
 import { nextRandom, randomRange } from './random.js';
-import { resetKickoff } from './world.js';
+import { resetKickoff, applyFormations } from './world.js';
 
 function place(state, index, x, y, face) {
   const p = state.players[index];
@@ -17,22 +14,24 @@ function place(state, index, x, y, face) {
   if (face !== undefined) p.face = face;
 }
 
-function setStats(state, poss, onTarget, fouls, corners, passes) {
+function setStats(state, poss, onTarget, fouls, corners, passes, through = [0, 0]) {
   state.stats.possession = poss;
   state.stats.onTarget = onTarget;
   state.stats.fouls = fouls;
   state.stats.corners = corners;
   state.stats.passes = passes;
+  state.stats.through = through;
 }
 
 function stageMenu(state) {
+  state.settings = { mode: 'tournament', difficulty: 1, kit: 0, formation: 2, players: 2 };
+  applyFormations(state);
   resetKickoff(state, 0);
   state.phase = 'title';
   state.phaseT = 0;
   state.clock = 0;
   state.score = [0, 0];
-  state.settings = { mode: 'tournament', difficulty: 1, kit: 0 };
-  state.menu.row = 0;
+  state.menu.row = 3; // the FORMATION row, diagram beside it
   state.showHelp = false;
   state.banner.t = 99;
 }
@@ -44,17 +43,24 @@ function stageStrike(state) {
   state.score = [1, 1];
   state.shots = [3, 2];
   state.saves = [1, 1];
-  state.settings = { mode: 'quick', difficulty: 2, kit: 0 };
-  setStats(state, [47, 36], [2, 1], [1, 2], [1, 0], [9, 7]);
+  state.settings = { mode: 'quick', difficulty: 2, kit: 0, formation: 2, players: 1 };
+  applyFormations(state);
+  setStats(state, [47, 36], [2, 1], [1, 2], [1, 0], [9, 7], [3, 1]);
   state.banner.t = 99;
-  // Tigers: keeper home, defence up, midfielder supporting, No. 9 striking.
+  // Tigers in 1-1-2: keeper home, lone defender up, midfielder
+  // supporting, No. 9 making the far run, No. 10 striking.
   place(state, 0, 92, PITCH_CY, 0);
-  place(state, 1, 430, 320, 0.2);
-  place(state, 2, 470, 545, -0.2);
-  place(state, 3, 838, 478, -0.3);
+  place(state, 1, 430, 420, 0.1);
+  place(state, 2, 560, 470, -0.2);
+  place(state, 3, 905, 318, -0.25);
   place(state, 4, 972, 436, -0.14);
+  state.players[3].vx = 210;
+  state.players[3].runPhase = 2.1;
   state.players[4].kickT = 0.3;
   state.players[4].vx = 120;
+  state.players[4].stamina = 0.62;
+  state.players[3].stamina = 0.44;
+  state.switchT = 0.22;
   // Dragons: keeper diving, defence scrambling back, one man booked.
   place(state, 5, 1196, 458, Math.PI);
   state.players[5].diveT = 0.35;
@@ -123,10 +129,13 @@ function stageGoal(state) {
   state.score = [2, 1];
   state.shots = [5, 3];
   state.saves = [1, 2];
-  state.settings = { mode: 'quick', difficulty: 1, kit: 0 };
-  setStats(state, [58, 49], [3, 2], [1, 1], [2, 1], [14, 11]);
+  state.settings = { mode: 'quick', difficulty: 1, kit: 0, formation: 2, players: 1 };
+  applyFormations(state);
+  setStats(state, [58, 49], [3, 2], [1, 1], [2, 1], [14, 11], [4, 2]);
   state.scorer = 4;
-  state.banner.t = 99;
+  state.banner.text = 'GOAL!';
+  state.banner.sub = 'TIGERS 2–1 DRAGONS · No. 10 scores';
+  state.banner.t = 0.35;
   const spots = [
     [92, PITCH_CY, 0, 0, 1, 0],
     [520, 318, 0.3, 0, 1, 0],
@@ -163,11 +172,11 @@ function stageGoal(state) {
     by: ball.y,
     flame: false,
     spin: 4.2,
-    ps: spots.map(([x, y, face, dive, celebrate, kick]) => [x, y, face, dive, celebrate, kick]),
+    ps: spots.map(([x, y, face, dive, celebrate, kick], i) => [x, y, face, dive, celebrate, kick, i * 0.7]),
   };
   state.replayProgress = 0.64;
   // Confetti frozen mid-fall over the attacking half.
-  for (let i = 0; i < 120; i++) {
+  for (let i = 0; i < 140; i++) {
     state.particles.push({
       kind: 'confetti',
       x: randomRange(state, 680, 1240),
@@ -176,7 +185,7 @@ function stageGoal(state) {
       vy: randomRange(state, -30, 90),
       life: randomRange(state, 0, 0.9),
       maxLife: randomRange(state, 1.6, 2.4),
-      size: randomRange(state, 4, 8),
+      size: randomRange(state, 5, 9),
       rot: nextRandom(state) * Math.PI,
       vr: randomRange(state, -6, 6),
       hue: Math.floor(nextRandom(state) * 5),
@@ -193,8 +202,9 @@ function stageFullTime(state) {
   state.score = [3, 2];
   state.shots = [8, 6];
   state.saves = [2, 3];
-  state.settings = { mode: 'tournament', difficulty: 1, kit: 0 };
-  setStats(state, [44, 31], [5, 4], [2, 3], [3, 1], [21, 16]);
+  state.settings = { mode: 'tournament', difficulty: 1, kit: 0, formation: 2, players: 1 };
+  applyFormations(state);
+  setStats(state, [44, 31], [5, 4], [2, 3], [3, 1], [21, 16], [4, 2]);
   state.tournament = {
     round: 2,
     results: [
@@ -208,6 +218,7 @@ function stageFullTime(state) {
   state.banner.t = 99;
   resetKickoff(state, 1);
   state.phase = 'fulltime';
+  state.phaseT = 1.2; // stat bars fully grown
   state.clock = 75;
   state.ball.owner = -1;
   state.ball.x = PITCH_CX + 120;

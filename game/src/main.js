@@ -60,6 +60,16 @@ function frame(now) {
     accumulator += elapsed;
     let steps = 0;
     while (accumulator >= STEP && steps < 5) {
+      const clearEdges = (h) =>
+        h
+          ? {
+              ...h,
+              shootPressed: false,
+              passPressed: false,
+              throughPressed: false,
+              switchPressed: false,
+            }
+          : h;
       const stepInput =
         steps === 0
           ? snap
@@ -67,6 +77,8 @@ function frame(now) {
               ...snap,
               shootPressed: false,
               passPressed: false,
+              throughPressed: false,
+              switchPressed: false,
               startPressed: false,
               restartPressed: false,
               pausePressed: false,
@@ -76,6 +88,8 @@ function frame(now) {
               helpPressed: false,
               backPressed: false,
               click: null,
+              p1: clearEdges(snap.p1),
+              p2: clearEdges(snap.p2),
             };
       stepMatch(state, stepInput, STEP);
       for (const ev of state.events) audio.playEvent(ev);
